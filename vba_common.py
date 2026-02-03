@@ -40,7 +40,6 @@ APP_CONFIGS = {
         "active_doc": "ActivePresentation",
         "create_temp": lambda app: app.Presentations.Add(WithWindow=True),
         "close_temp": lambda doc: doc.Close(),
-        "compile_cmd": "Compile VBAProject",
         "app_label": "PowerPoint",
         "run_format": lambda doc_name, macro: f"{doc_name}!{macro}",
     },
@@ -50,7 +49,6 @@ APP_CONFIGS = {
         "active_doc": "ActiveWorkbook",
         "create_temp": lambda app: app.Workbooks.Add(),
         "close_temp": lambda doc: doc.Close(SaveChanges=False),
-        "compile_cmd": "Compile VBAProject",
         "app_label": "Excel",
         "run_format": lambda doc_name, macro: macro,
     },
@@ -60,7 +58,6 @@ APP_CONFIGS = {
         "active_doc": "ActiveDocument",
         "create_temp": lambda app: app.Documents.Add(),
         "close_temp": lambda doc: doc.Close(SaveChanges=False),
-        "compile_cmd": "Compile Project",
         "app_label": "Word",
         "run_format": lambda doc_name, macro: macro,
     },
@@ -464,14 +461,29 @@ def compile_vba(app_key: str, bas_file: str) -> tuple[bool, str]:
         print(f"Opening VBA Editor...")
         vbe = office_app.VBE
         vbe.MainWindow.Visible = True
+        # Ensure the document's VBProject is active (Word defaults to Normal template)
+        try:
+            vbe.ActiveVBProject = doc.VBProject
+        except Exception:
+            pass
         time.sleep(0.5)
 
         print(f"Running compilation...")
         try:
             menu_bar = vbe.CommandBars("Menu Bar")
             debug_menu = menu_bar.Controls("Debug")
-            compile_cmd = debug_menu.Controls(cfg["compile_cmd"])
-            if not compile_cmd.Enabled:
+            # Find compile command by prefix — caption varies by app/project
+            # (e.g. "Compi&le VBAProject", "Compi&le Normal", "Compi&le Project")
+            compile_cmd = None
+            for i in range(1, debug_menu.Controls.Count + 1):
+                ctrl = debug_menu.Controls(i)
+                caption = ctrl.Caption.replace("&", "")
+                if caption.startswith("Compile"):
+                    compile_cmd = ctrl
+                    break
+            if compile_cmd is None:
+                print("  Compile command not found in Debug menu")
+            elif not compile_cmd.Enabled:
                 print("  Compile command unavailable (project already compiled or in debug mode)")
             else:
                 compile_cmd.Execute()
@@ -494,6 +506,18 @@ def compile_vba(app_key: str, bas_file: str) -> tuple[bool, str]:
                 else:
                     error_location = f"\nLocation: Line {line_num}, Column {col_num}"
                 print(f"  Error at line {line_num}, column {col_num}")
+            # Reset VBE so it doesn't stay in error state for next call
+            try:
+                menu_bar = vbe.CommandBars("Menu Bar")
+                run_menu = menu_bar.Controls("Run")
+                for i in range(1, run_menu.Controls.Count + 1):
+                    ctrl = run_menu.Controls(i)
+                    if "Reset" in ctrl.Caption and ctrl.Enabled:
+                        ctrl.Execute()
+                        print("  VBE reset after error")
+                        break
+            except Exception:
+                pass
             return False, f"Compile error:\n{error_info['title']}\n{error_info['message']}{error_location}"
 
         print(f"Closing VBA Editor...")
